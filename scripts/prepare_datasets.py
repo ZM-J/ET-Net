@@ -1,0 +1,401 @@
+"""Download, clean, split, and generate edge maps for DRIVE and CHASE-DB1.
+
+Examples:
+    # Download & prepare both datasets automatically
+    uv run scripts/prepare_datasets.py --dataset all --download
+
+    # Prepare from a local zip archive or extracted folder
+    uv run scripts/prepare_datasets.py --dataset DRIVE --archive path/to/DRIVE.zip
+    uv run scripts/prepare_datasets.py --dataset CHASEDB1 --raw-dir path/to/CHASEDB1
+"""
+
+from __future__ import annotations
+
+import argparse
+import shutil
+import tarfile
+import zipfile
+from pathlib import Path
+
+import numpy as np
+import requests
+from PIL import Image
+from tqdm import tqdm
+
+HF_REPOS = {
+    "DRIVE": "Zomba/DRIVE-digital-retinal-images-for-vessel-extraction",
+    "CHASEDB1": "Zomba/CHASE_DB1-retinal-dataset",
+}
+
+
+def compute_edge_map(binary_label: np.ndarray) -> np.ndarray:
+    """Compute binary 1-pixel edge map from a {0, 1} label array via central differences."""
+    img = binary_label.astype(np.float32)
+    gx = np.zeros_like(img, dtype=np.float32)
+    gx[:, 0] = img[:, 1] - img[:, 0]
+    gx[:, 1:-1] = (img[:, 2:] - img[:, :-2]) * 0.5
+    gx[:, -1] = img[:, -1] - img[:, -2]
+
+    gy = np.zeros_like(img, dtype=np.float32)
+    gy[0, :] = img[1, :] - img[0, :]
+    gy[1:-1, :] = (img[2:, :] - img[:-2, :]) * 0.5
+    gy[-1, :] = img[-1, :] - img[-2, :]
+
+    edge = (gx * gx + gy * gy) > 0.0
+    return (edge.astype(np.uint8)) * 255
+
+
+def download_file(
+    url: str,
+    dest: Path,
+    timeout: int = 30,
+    retries: int = 3,
+    session: requests.Session | None = None,
+) -> bool:
+    """Download a file with retries and progress bar; return True if successful."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    client = session or requests
+    for attempt in range(1, retries + 1):
+        try:
+            with client.get(url, stream=True, timeout=timeout) as resp:
+                resp.raise_for_status()
+                total = int(resp.headers.get("content-length", 0))
+                with dest.open("wb") as f, tqdm(
+                    total=total if total > 0 else None,
+                    unit="B",
+                    unit_scale=True,
+                    desc=f"Downloading {dest.name}",
+                    leave=False,
+                ) as pbar:
+                    for chunk in resp.iter_content(chunk_size=1024 * 64):
+                        if chunk:
+                            f.write(chunk)
+                            pbar.update(len(chunk))
+            return True
+        except (requests.RequestException, OSError) as exc:
+            if dest.exists():
+                dest.unlink()
+            if attempt == retries:
+                print(f"[WARN] Failed to download from {url} after {retries} attempts: {exc}")
+                return False
+    return False
+
+
+def download_hf_dataset(repo_id: str, dest_dir: Path) -> bool:
+    """Download train/{input,label} and val/{input,label} from a Hugging Face dataset repo."""
+    with requests.Session() as session:
+        for split in ("train", "val"):
+            for sub in ("input", "label"):
+                api_url = f"https://huggingface.co/api/datasets/{repo_id}/tree/main/{split}/{sub}"
+                try:
+                    resp = session.get(api_url, timeout=20)
+                    resp.raise_for_status()
+                    items = resp.json()
+                except (requests.RequestException, ValueError) as exc:
+                    print(f"[WARN] Failed to list {api_url}: {exc}")
+                    return False
+
+                for item in items:
+                    if item.get("type") != "file":
+                        continue
+                    rel_path = item["path"]
+                    out_path = dest_dir / rel_path
+                    if out_path.exists() and out_path.stat().st_size == item.get("size", -1):
+                        continue
+                    file_url = f"https://huggingface.co/datasets/{repo_id}/resolve/main/{rel_path}"
+                    if not download_file(file_url, out_path, session=session):
+                        return False
+    return True
+
+
+def extract_archive(archive_path: Path, extract_to: Path) -> Path:
+    """Extract .zip or .tar/.tar.gz archive into extract_to."""
+    extract_to.mkdir(parents=True, exist_ok=True)
+    if zipfile.is_zipfile(archive_path):
+        with zipfile.ZipFile(archive_path, "r") as zf:
+            zf.extractall(extract_to)
+    elif tarfile.is_tarfile(archive_path):
+        with tarfile.open(archive_path, "r:*") as tf:
+            tf.extractall(extract_to)
+    else:
+        raise ValueError(f"Unsupported archive format: {archive_path}")
+    return extract_to
+
+
+def clean_and_save_sample(
+    sample_id: str,
+    image_path: Path,
+    out_split_dir: Path,
+    label_path: Path | None = None,
+    mask_path: Path | None = None,
+) -> tuple[int, int, float]:
+    """Clean image, label, mask, and generate edge map into standardized PNGs."""
+    for sub in ("images", "masks"):
+        (out_split_dir / sub).mkdir(parents=True, exist_ok=True)
+    if label_path is not None:
+        (out_split_dir / "labels").mkdir(parents=True, exist_ok=True)
+        (out_split_dir / "edges").mkdir(parents=True, exist_ok=True)
+
+    img = Image.open(image_path).convert("RGB")
+    w, h = img.size
+    img.save(out_split_dir / "images" / f"{sample_id}.png", format="PNG")
+
+    if mask_path is not None and mask_path.exists():
+        mask_img = Image.open(mask_path).convert("L")
+        if mask_img.size != (w, h):
+            raise ValueError(f"Mask size mismatch for {sample_id}: {mask_img.size} vs {(w, h)}")
+        mask_bin = (np.array(mask_img, dtype=np.uint8) > 127).astype(np.uint8) * 255
+    else:
+        mask_bin = np.full((h, w), 255, dtype=np.uint8)
+    Image.fromarray(mask_bin).save(out_split_dir / "masks" / f"{sample_id}.png", format="PNG")
+
+    fg_ratio = 0.0
+    if label_path is not None:
+        lbl_img = Image.open(label_path).convert("L")
+        if lbl_img.size != (w, h):
+            raise ValueError(f"Label size mismatch for {sample_id}: {lbl_img.size} vs {(w, h)}")
+        lbl_bin = (np.array(lbl_img, dtype=np.uint8) > 127).astype(np.uint8)
+        fg_ratio = float(lbl_bin.mean())
+        Image.fromarray(lbl_bin * 255).save(out_split_dir / "labels" / f"{sample_id}.png", format="PNG")
+        edge_bin = compute_edge_map(lbl_bin)
+        Image.fromarray(edge_bin).save(out_split_dir / "edges" / f"{sample_id}.png", format="PNG")
+
+    return w, h, fg_ratio
+
+
+def _find_subdir_containing(root: Path, filename_glob: str) -> Path | None:
+    matches = list(root.rglob(filename_glob))
+    if not matches:
+        return None
+    return matches[0].parent
+
+
+def _prepare_hf_layout(raw_dataset_dir: Path, out_root: Path, dataset_name: str) -> bool:
+    """Clean a dataset laid out as {train,val}/{input,label} (from Hugging Face mirror)."""
+    required = [
+        raw_dataset_dir / split / sub
+        for split in ("train", "val")
+        for sub in ("input", "label")
+    ]
+    if not all(p.exists() for p in required):
+        return False
+
+    if out_root.exists():
+        shutil.rmtree(out_root)
+
+    counts: dict[str, int] = {}
+    for split in ("train", "val"):
+        in_dir = raw_dataset_dir / split / "input"
+        lbl_dir = raw_dataset_dir / split / "label"
+        lbl_files = sorted(p for p in lbl_dir.iterdir() if p.is_file())
+        lbl_by_stem = {p.stem: p for p in lbl_files}
+        images = sorted(p for p in in_dir.iterdir() if p.is_file())
+        for img_p in images:
+            lbl_p = lbl_by_stem.get(img_p.stem)
+            if lbl_p is None:
+                lbl_p = next((p for p in lbl_files if p.stem.startswith(f"{img_p.stem}_")), None)
+            if lbl_p is None:
+                raise FileNotFoundError(f"Missing label for {img_p.name} in {lbl_dir}")
+            clean_and_save_sample(
+                sample_id=img_p.stem,
+                image_path=img_p,
+                label_path=lbl_p,
+                mask_path=None,
+                out_split_dir=out_root / split,
+            )
+        counts[split] = len(images)
+
+    if (out_root / "val").exists():
+        shutil.copytree(out_root / "val", out_root / "test")
+
+    print(
+        f"[OK] {dataset_name} prepared at {out_root}: "
+        f"train={counts.get('train', 0)}, val={counts.get('val', 0)}, test={counts.get('val', 0)}"
+    )
+    return True
+
+
+def prepare_drive(
+    raw_dir: Path,
+    processed_root: Path,
+    archive: Path | None = None,
+    url: str | None = None,
+    download: bool = False,
+    val_count: int = 4,
+) -> None:
+    """Prepare DRIVE dataset into data/processed/DRIVE/{train,val,test}."""
+    drive_raw = raw_dir / "DRIVE"
+    if archive is not None:
+        extract_archive(archive, drive_raw)
+    elif download:
+        if url:
+            dl_path = raw_dir / "DRIVE_download.zip"
+            if download_file(url, dl_path):
+                extract_archive(dl_path, drive_raw)
+        else:
+            download_hf_dataset(HF_REPOS["DRIVE"], drive_raw)
+
+    out_root = processed_root / "DRIVE"
+    if drive_raw.exists() and _prepare_hf_layout(drive_raw, out_root, "DRIVE"):
+        return
+
+    train_img_dir = _find_subdir_containing(drive_raw, "*_training.tif") if drive_raw.exists() else None
+    if train_img_dir is None:
+        print(
+            "\n[INFO] DRIVE raw files not found.\n"
+            "Run with --download, or pass --archive path/to/DRIVE.zip / --raw-dir.\n"
+        )
+        return
+
+    train_root = train_img_dir.parent
+    test_img_dir = _find_subdir_containing(drive_raw, "*_test.tif")
+    if out_root.exists():
+        shutil.rmtree(out_root)
+
+    train_images = sorted(train_img_dir.glob("*_training.tif"))
+    ids = [p.name.split("_")[0] for p in train_images]
+    val_ids = set(ids[-val_count:]) if val_count > 0 else set()
+
+    counts = {"train": 0, "val": 0, "test": 0}
+    for sid in ids:
+        split = "val" if sid in val_ids else "train"
+        clean_and_save_sample(
+            sample_id=sid,
+            image_path=train_root / "images" / f"{sid}_training.tif",
+            label_path=train_root / "1st_manual" / f"{sid}_manual1.gif",
+            mask_path=train_root / "mask" / f"{sid}_training_mask.gif",
+            out_split_dir=out_root / split,
+        )
+        counts[split] += 1
+
+    if test_img_dir is not None:
+        test_root = test_img_dir.parent
+        for img_path in sorted(test_img_dir.glob("*_test.tif")):
+            sid = img_path.name.split("_")[0]
+            lbl_candidate = test_root / "1st_manual" / f"{sid}_manual1.gif"
+            clean_and_save_sample(
+                sample_id=sid,
+                image_path=img_path,
+                label_path=lbl_candidate if lbl_candidate.exists() else None,
+                mask_path=test_root / "mask" / f"{sid}_test_mask.gif",
+                out_split_dir=out_root / "test",
+            )
+            counts["test"] += 1
+
+    print(
+        f"[OK] DRIVE prepared at {out_root}: "
+        f"train={counts['train']}, val={counts['val']}, test={counts['test']}"
+    )
+
+
+def prepare_chasedb1(
+    raw_dir: Path,
+    processed_root: Path,
+    archive: Path | None = None,
+    url: str | None = None,
+    download: bool = False,
+    train_subjects: int = 10,
+) -> None:
+    """Prepare CHASE-DB1 dataset into data/processed/CHASEDB1/{train,val,test}."""
+    chase_raw = raw_dir / "CHASEDB1"
+    if archive is not None:
+        extract_archive(archive, chase_raw)
+    elif download:
+        if url:
+            dl_path = raw_dir / "CHASEDB1.zip"
+            if download_file(url, dl_path):
+                extract_archive(dl_path, chase_raw)
+        else:
+            download_hf_dataset(HF_REPOS["CHASEDB1"], chase_raw)
+
+    out_root = processed_root / "CHASEDB1"
+    if chase_raw.exists() and _prepare_hf_layout(chase_raw, out_root, "CHASE-DB1"):
+        return
+
+    img_dir = _find_subdir_containing(chase_raw, "Image_*.jpg") if chase_raw.exists() else None
+    if img_dir is None:
+        print(
+            "\n[INFO] CHASE-DB1 raw files not found.\n"
+            "Run with --download, or pass --archive path/to/CHASEDB1.zip / --raw-dir.\n"
+        )
+        return
+
+    if out_root.exists():
+        shutil.rmtree(out_root)
+
+    train_ids = {f"{n:02d}{side}" for n in range(1, train_subjects + 1) for side in ("L", "R")}
+    images = sorted(img_dir.glob("Image_*.jpg"))
+    counts = {"train": 0, "val": 0}
+
+    for img_path in images:
+        sid = img_path.stem.replace("Image_", "")
+        lbl_path = img_dir / f"Image_{sid}_1stHO.png"
+        if not lbl_path.exists():
+            matches = list(chase_raw.rglob(f"Image_{sid}_1stHO.png"))
+            if not matches:
+                raise FileNotFoundError(f"Missing 1stHO label for {img_path.name}")
+            lbl_path = matches[0]
+
+        split = "train" if sid in train_ids else "val"
+        clean_and_save_sample(
+            sample_id=sid,
+            image_path=img_path,
+            label_path=lbl_path,
+            mask_path=None,
+            out_split_dir=out_root / split,
+        )
+        counts[split] += 1
+
+    if (out_root / "val").exists():
+        shutil.copytree(out_root / "val", out_root / "test")
+
+    print(
+        f"[OK] CHASE-DB1 prepared at {out_root}: "
+        f"train={counts['train']}, val={counts['val']}, test={counts['val']}"
+    )
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Download, clean, and prepare ET-Net datasets.")
+    parser.add_argument(
+        "--dataset",
+        type=str,
+        default="all",
+        choices=["DRIVE", "CHASEDB1", "all"],
+        help="Dataset to prepare.",
+    )
+    parser.add_argument("--raw-dir", type=Path, default=Path("data/raw"), help="Raw data cache directory.")
+    parser.add_argument(
+        "--processed-dir",
+        type=Path,
+        default=Path("data/processed"),
+        help="Output cleaned dataset directory.",
+    )
+    parser.add_argument("--archive", type=Path, default=None, help="Optional local .zip/.tar archive.")
+    parser.add_argument("--url", type=str, default=None, help="Optional custom download URL.")
+    parser.add_argument("--download", action="store_true", help="Attempt to download dataset automatically.")
+    return parser.parse_args()
+
+
+def main() -> None:
+    args = parse_args()
+    if args.dataset in ("DRIVE", "all"):
+        prepare_drive(
+            raw_dir=args.raw_dir,
+            processed_root=args.processed_dir,
+            archive=args.archive if args.dataset == "DRIVE" else None,
+            url=args.url if args.dataset == "DRIVE" else None,
+            download=args.download,
+        )
+    if args.dataset in ("CHASEDB1", "all"):
+        prepare_chasedb1(
+            raw_dir=args.raw_dir,
+            processed_root=args.processed_dir,
+            archive=args.archive if args.dataset == "CHASEDB1" else None,
+            url=args.url if args.dataset == "CHASEDB1" else None,
+            download=args.download,
+        )
+
+
+if __name__ == "__main__":
+    main()

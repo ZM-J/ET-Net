@@ -1,6 +1,32 @@
-*.pyc
-__pycache__
-runs
-weights*
-test_results
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Environments
+.venv/
+venv/
+env/
+
+# Datasets & Outputs
+data/
+datasets_raw/
+outputs/
+runs/
+weights*/
+checkpoints/
+dist/
+test_results/
 ROC.png
+*.pth
+*.pt
+*.tar.gz
+*.zip
+
+# IDE
+.vscode/
+.idea/
+.DS_Store
