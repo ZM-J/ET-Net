@@ -17,7 +17,9 @@ ET-Net/
 ├── pyproject.toml              # uv dependencies and PyTorch CUDA index configuration
 ├── configs/
 │   ├── drive.yaml              # Experiment configuration for DRIVE
-│   └── chasedb1.yaml           # Experiment configuration for CHASE-DB1
+│   ├── chasedb1.yaml           # Experiment configuration for CHASE-DB1
+│   ├── mc.yaml                 # Experiment configuration for Montgomery County (MC)
+│   └── luna.yaml               # Experiment configuration for LUNA 2D Lung CT
 ├── scripts/
 │   ├── prepare_datasets.py     # Dataset download, cleaning, splitting, and edge map generation
 │   └── export_release.py       # Export lightweight release weights with SHA-256 checksum
@@ -63,11 +65,13 @@ uv run python -c "import torch; print(torch.__version__, torch.cuda.is_available
 See [docs/datasets.md](docs/datasets.md) for full details.
 
 ```bash
-# Automatically download and clean CHASE-DB1
+# Automatically download and clean DRIVE, CHASE-DB1, and MC
+uv run scripts/prepare_datasets.py --dataset DRIVE --download
 uv run scripts/prepare_datasets.py --dataset CHASEDB1 --download
+uv run scripts/prepare_datasets.py --dataset MC --download
 
-# Clean DRIVE from a local archive (DRIVE requires free registration on Grand Challenge)
-uv run scripts/prepare_datasets.py --dataset DRIVE --archive path/to/DRIVE.zip
+# Clean LUNA 2D Lung CT from a local Kaggle archive
+uv run scripts/prepare_datasets.py --dataset LUNA --archive path/to/finding-lungs-in-ct-data.zip
 ```
 
 Cleaned datasets are stored under `data/processed/<DATASET>/{train,val,test}/{images,labels,edges,masks}/` as standardized lossless PNG files with verified spatial alignment and binary masks.
@@ -119,10 +123,12 @@ Outputs are saved to `outputs/<experiment_name>/predictions_<split>/`, including
 
 | Dataset | Paper Acc. (%) | Paper mIoU (%) | Reproduced AUC (%) | Reproduced Acc. (%) | Reproduced mIoU (%) | Reproduced Dice (%) |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: |
-| DRIVE | 95.60 | 77.44 | 96.56 | 95.90 | 78.98 | 76.81 |
-| CHASE-DB1 | - | - | 97.17 | 97.02 | 80.13 | 77.61 |
+| DRIVE (`val`, 20/20) | 95.60 | 77.44 | 96.56 | 95.90 | 78.98 | 76.81 |
+| CHASE-DB1 (`test`, 14/14) | - | - | 97.17 | 97.02 | 80.13 | 77.61 |
+| MC (`test`, 30/22 mirror) | 98.65 | 94.20 | 99.69 | 98.86 | 96.83 | 97.50 |
+| LUNA (`test`, 214/53) | 98.68 | 96.23 | - | - | - | - |
 
-> All reproduced metrics were evaluated using full-image sliding-window inference (`512×512`, `stride=64`) on `best.pth` after 300 epochs of training on an NVIDIA GeForce RTX 3060 (12 GB).
+> All reproduced metrics were evaluated using full-image sliding-window inference (`512×512`, `stride=64`) on `best.pth` after 300 epochs of training on an NVIDIA GeForce RTX 3060 (12 GB). Note: the Hugging Face MC mirror provides 52 labeled images (split `30/22` proportionally to the paper's `80/58`); passing the full NLM `NLM-MontgomeryCXRSet.zip` uses `80/58`. LUNA requires downloading `finding-lungs-in-ct-data.zip` from Kaggle.
 
 ### Measured Peak VRAM (NVIDIA GeForce RTX 3060 12 GB)
 

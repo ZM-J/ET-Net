@@ -25,7 +25,35 @@ from tqdm import tqdm
 HF_REPOS = {
     "DRIVE": "Zomba/DRIVE-digital-retinal-images-for-vessel-extraction",
     "CHASEDB1": "Zomba/CHASE_DB1-retinal-dataset",
+    "MC": "Famatsu123/montgomery-shenzhen-tuberculosis-cxr",
 }
+
+MC_URL = "https://openi.nlm.nih.gov/imgs/collections/NLM-MontgomeryCXRSet.zip"
+
+
+def download_hf_subpath(repo_id: str, subpath: str, dest_dir: Path) -> bool:
+    """Download all files under a specific subpath of a Hugging Face dataset repo."""
+    api_url = f"https://huggingface.co/api/datasets/{repo_id}/tree/main/{subpath}"
+    with requests.Session() as session:
+        try:
+            resp = session.get(api_url, timeout=20)
+            resp.raise_for_status()
+            items = resp.json()
+        except (requests.RequestException, ValueError) as exc:
+            print(f"[WARN] Failed to list {api_url}: {exc}")
+            return False
+
+        for item in items:
+            if item.get("type") != "file":
+                continue
+            rel_path = item["path"]
+            out_path = dest_dir / rel_path
+            if out_path.exists() and out_path.stat().st_size == item.get("size", -1):
+                continue
+            file_url = f"https://huggingface.co/datasets/{repo_id}/resolve/main/{rel_path}"
+            if not download_file(file_url, out_path, session=session):
+                return False
+    return True
 
 
 def compute_edge_map(binary_label: np.ndarray) -> np.ndarray:
@@ -355,13 +383,149 @@ def prepare_chasedb1(
     )
 
 
+def prepare_mc(
+    raw_dir: Path,
+    processed_root: Path,
+    archive: Path | None = None,
+    url: str | None = None,
+    download: bool = False,
+    train_count: int = 80,
+    target_size: int = 512,
+) -> None:
+    """Prepare Montgomery County (MC) Chest X-Ray dataset (80 train / 58 test)."""
+    mc_raw = raw_dir / "MC"
+    if archive is not None:
+        extract_archive(archive, mc_raw)
+    elif download:
+        if url:
+            dl_path = raw_dir / "NLM-MontgomeryCXRSet.zip"
+            if download_file(url, dl_path, timeout=60):
+                extract_archive(dl_path, mc_raw)
+        else:
+            for sub in (
+                "MontgomerySet/CXR_png",
+                "MontgomerySet/ManualMask/leftMask",
+                "MontgomerySet/ManualMask/rightMask",
+            ):
+                download_hf_subpath(HF_REPOS["MC"], sub, mc_raw)
+
+    cxr_dir = _find_subdir_containing(mc_raw, "MCUCXR_*.png") if mc_raw.exists() else None
+    if cxr_dir is None:
+        print(
+            "\n[INFO] MC raw files not found.\n"
+            "Run with --download, or pass --archive path/to/NLM-MontgomeryCXRSet.zip.\n"
+        )
+        return
+
+    mc_root = cxr_dir.parent
+    left_dir = mc_root / "ManualMask" / "leftMask"
+    right_dir = mc_root / "ManualMask" / "rightMask"
+    if not left_dir.exists() or not right_dir.exists():
+        raise FileNotFoundError(f"Missing ManualMask/leftMask or rightMask under {mc_root}")
+
+    out_root = processed_root / "MC"
+    if out_root.exists():
+        shutil.rmtree(out_root)
+
+    images = sorted(cxr_dir.glob("MCUCXR_*.png"))
+    split_idx = train_count if len(images) > train_count else max(1, round(len(images) * 80 / 138))
+    counts = {"train": 0, "val": 0}
+    for idx, img_path in enumerate(images):
+        left_p = left_dir / img_path.name
+        right_p = right_dir / img_path.name
+        if not left_p.exists() or not right_p.exists():
+            raise FileNotFoundError(f"Missing left/right mask for {img_path.name}")
+
+        split = "train" if idx < split_idx else "val"
+        split_dir = out_root / split
+        for sub in ("images", "labels", "edges", "masks"):
+            (split_dir / sub).mkdir(parents=True, exist_ok=True)
+
+        img = Image.open(img_path).convert("RGB").resize((target_size, target_size), Image.Resampling.BILINEAR)
+        left_arr = np.array(Image.open(left_p).convert("L"), dtype=np.uint8) > 127
+        right_arr = np.array(Image.open(right_p).convert("L"), dtype=np.uint8) > 127
+        combined = ((left_arr | right_arr).astype(np.uint8)) * 255
+        lbl_img = Image.fromarray(combined).resize((target_size, target_size), Image.Resampling.NEAREST)
+        lbl_bin = (np.array(lbl_img, dtype=np.uint8) > 127).astype(np.uint8)
+
+        sid = img_path.stem
+        img.save(split_dir / "images" / f"{sid}.png", format="PNG")
+        Image.fromarray(lbl_bin * 255).save(split_dir / "labels" / f"{sid}.png", format="PNG")
+        Image.fromarray(compute_edge_map(lbl_bin)).save(split_dir / "edges" / f"{sid}.png", format="PNG")
+        Image.fromarray(np.full((target_size, target_size), 255, dtype=np.uint8)).save(
+            split_dir / "masks" / f"{sid}.png", format="PNG"
+        )
+        counts[split] += 1
+
+    if (out_root / "val").exists():
+        shutil.copytree(out_root / "val", out_root / "test")
+
+    print(
+        f"[OK] MC prepared at {out_root}: "
+        f"train={counts['train']}, val={counts['val']}, test={counts['val']}"
+    )
+
+
+def prepare_luna(
+    raw_dir: Path,
+    processed_root: Path,
+    archive: Path | None = None,
+    train_count: int = 214,
+) -> None:
+    """Prepare 2D Lung CT (LUNA / Kaggle finding-lungs-in-ct-data) dataset (214 train / 53 test)."""
+    luna_raw = raw_dir / "LUNA"
+    if archive is not None:
+        extract_archive(archive, luna_raw)
+
+    img_dir = _find_subdir_containing(luna_raw, "ID_*.tif") if luna_raw.exists() else None
+    if img_dir is None:
+        print(
+            "\n[INFO] LUNA 2D Lung CT raw files not found.\n"
+            "Download from https://www.kaggle.com/kmader/finding-lungs-in-ct-data/data\n"
+            "and pass --archive path/to/finding-lungs-in-ct-data.zip.\n"
+        )
+        return
+
+    mask_dir = img_dir.parent / "2d_masks"
+    if not mask_dir.exists():
+        raise FileNotFoundError(f"Missing 2d_masks directory next to {img_dir}")
+
+    out_root = processed_root / "LUNA"
+    if out_root.exists():
+        shutil.rmtree(out_root)
+
+    images = sorted(img_dir.glob("*.tif"))
+    counts = {"train": 0, "val": 0}
+    for idx, img_p in enumerate(images):
+        lbl_p = mask_dir / img_p.name
+        if not lbl_p.exists():
+            raise FileNotFoundError(f"Missing mask for {img_p.name}")
+        split = "train" if idx < train_count else "val"
+        clean_and_save_sample(
+            sample_id=img_p.stem,
+            image_path=img_p,
+            label_path=lbl_p,
+            mask_path=None,
+            out_split_dir=out_root / split,
+        )
+        counts[split] += 1
+
+    if (out_root / "val").exists():
+        shutil.copytree(out_root / "val", out_root / "test")
+
+    print(
+        f"[OK] LUNA prepared at {out_root}: "
+        f"train={counts['train']}, val={counts['val']}, test={counts['val']}"
+    )
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Download, clean, and prepare ET-Net datasets.")
     parser.add_argument(
         "--dataset",
         type=str,
         default="all",
-        choices=["DRIVE", "CHASEDB1", "all"],
+        choices=["DRIVE", "CHASEDB1", "MC", "LUNA", "all"],
         help="Dataset to prepare.",
     )
     parser.add_argument("--raw-dir", type=Path, default=Path("data/raw"), help="Raw data cache directory.")
@@ -394,6 +558,20 @@ def main() -> None:
             archive=args.archive if args.dataset == "CHASEDB1" else None,
             url=args.url if args.dataset == "CHASEDB1" else None,
             download=args.download,
+        )
+    if args.dataset in ("MC", "all"):
+        prepare_mc(
+            raw_dir=args.raw_dir,
+            processed_root=args.processed_dir,
+            archive=args.archive if args.dataset == "MC" else None,
+            url=args.url if args.dataset == "MC" else None,
+            download=args.download,
+        )
+    if args.dataset in ("LUNA", "all"):
+        prepare_luna(
+            raw_dir=args.raw_dir,
+            processed_root=args.processed_dir,
+            archive=args.archive if args.dataset == "LUNA" else None,
         )
 
 
