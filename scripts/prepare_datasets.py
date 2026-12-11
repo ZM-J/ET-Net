@@ -12,6 +12,7 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
 import tarfile
 import zipfile
@@ -29,6 +30,43 @@ HF_REPOS = {
 }
 
 MC_URL = "https://openi.nlm.nih.gov/imgs/collections/NLM-MontgomeryCXRSet.zip"
+KAGGLE_LUNA_SLUG = "kmader/finding-lungs-in-ct-data"
+
+
+def download_kaggle_dataset(slug: str, dest_dir: Path, token: str, paths: list[str] | None = None) -> bool:
+    """Download a Kaggle dataset (or specific files) using kagglehub and KAGGLE_API_TOKEN."""
+    try:
+        import kagglehub
+    except ImportError:
+        print("[WARN] kagglehub is not installed. Run `uv sync` first.")
+        return False
+
+    os.environ["KAGGLE_API_TOKEN"] = token.strip()
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        if paths:
+            for subpath in paths:
+                cached: Path | None = None
+                for attempt in range(1, 6):
+                    try:
+                        cached = Path(kagglehub.dataset_download(slug, path=subpath))
+                        break
+                    except Exception as exc:
+                        if attempt == 5:
+                            raise
+                        print(f"[WARN] Attempt {attempt}/5 failed for {subpath} ({exc}), resuming...")
+                assert cached is not None
+                if cached.is_dir():
+                    shutil.copytree(cached, dest_dir / cached.name, dirs_exist_ok=True)
+                else:
+                    shutil.copy2(cached, dest_dir / cached.name)
+        else:
+            cached = Path(kagglehub.dataset_download(slug))
+            shutil.copytree(cached, dest_dir, dirs_exist_ok=True)
+        return True
+    except Exception as exc:  # noqa: BLE001
+        print(f"[WARN] Failed to download Kaggle dataset {slug}: {exc}")
+        return False
 
 
 def download_hf_subpath(repo_id: str, subpath: str, dest_dir: Path) -> bool:
@@ -470,12 +508,33 @@ def prepare_luna(
     raw_dir: Path,
     processed_root: Path,
     archive: Path | None = None,
+    download: bool = False,
+    kaggle_token: str | None = None,
     train_count: int = 214,
 ) -> None:
     """Prepare 2D Lung CT (LUNA / Kaggle finding-lungs-in-ct-data) dataset (214 train / 53 test)."""
     luna_raw = raw_dir / "LUNA"
     if archive is not None:
         extract_archive(archive, luna_raw)
+    elif download:
+        token = kaggle_token or os.environ.get("KAGGLE_API_TOKEN")
+        if not token:
+            print(
+                "\n[INFO] Kaggle API token required for automatic LUNA download.\n"
+                "Pass --kaggle-token <TOKEN> or set $env:KAGGLE_API_TOKEN.\n"
+            )
+            return
+        if not (luna_raw / "2d_images.zip").exists():
+            download_kaggle_dataset(
+                KAGGLE_LUNA_SLUG,
+                luna_raw,
+                token=token,
+                paths=["2d_images.zip", "2d_masks.zip"],
+            )
+        for zname in ("2d_images.zip", "2d_masks.zip"):
+            zpath = luna_raw / zname
+            if zpath.exists():
+                extract_archive(zpath, luna_raw / zpath.stem)
 
     img_dir = _find_subdir_containing(luna_raw, "ID_*.tif") if luna_raw.exists() else None
     if img_dir is None:
@@ -538,6 +597,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--archive", type=Path, default=None, help="Optional local .zip/.tar archive.")
     parser.add_argument("--url", type=str, default=None, help="Optional custom download URL.")
     parser.add_argument("--download", action="store_true", help="Attempt to download dataset automatically.")
+    parser.add_argument(
+        "--kaggle-token",
+        type=str,
+        default=None,
+        help="Optional Kaggle API token (or set KAGGLE_API_TOKEN env var) for Kaggle datasets like LUNA.",
+    )
     return parser.parse_args()
 
 
@@ -572,6 +637,8 @@ def main() -> None:
             raw_dir=args.raw_dir,
             processed_root=args.processed_dir,
             archive=args.archive if args.dataset == "LUNA" else None,
+            download=args.download,
+            kaggle_token=args.kaggle_token,
         )
 
 

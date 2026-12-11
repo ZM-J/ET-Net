@@ -22,6 +22,7 @@ ET-Net/
 │   └── luna.yaml               # Experiment configuration for LUNA 2D Lung CT
 ├── scripts/
 │   ├── prepare_datasets.py     # Dataset download, cleaning, splitting, and edge map generation
+│   ├── download_kaggle.py      # Generic Kaggle dataset downloader (uses KAGGLE_API_TOKEN)
 │   └── export_release.py       # Export lightweight release weights with SHA-256 checksum
 ├── src/etnet/
 │   ├── config.py               # YAML configuration dataclasses and loader
@@ -126,7 +127,7 @@ Outputs are saved to `outputs/<experiment_name>/predictions_<split>/`, including
 | DRIVE (`val`, 20/20) | 95.60 | 77.44 | 96.56 | 95.90 | 78.98 | 76.81 |
 | CHASE-DB1 (`test`, 14/14) | - | - | 97.17 | 97.02 | 80.13 | 77.61 |
 | MC (`test`, 30/22 mirror) | 98.65 | 94.20 | 99.69 | 98.86 | 96.83 | 97.50 |
-| LUNA (`test`, 214/53) | 98.68 | 96.23 | - | - | - | - |
+| LUNA (`test`, 214/53) | 98.68 | 96.23 | 97.92 | 98.11 | 94.90 | 95.97 |
 
 > All reproduced metrics were evaluated using full-image sliding-window inference (`512×512`, `stride=64`) on `best.pth` after 300 epochs of training on an NVIDIA GeForce RTX 3060 (12 GB). Note: the Hugging Face MC mirror provides 52 labeled images (split `30/22` proportionally to the paper's `80/58`); passing the full NLM `NLM-MontgomeryCXRSet.zip` uses `80/58`. LUNA requires downloading `finding-lungs-in-ct-data.zip` from Kaggle.
 

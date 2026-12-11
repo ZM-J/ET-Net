@@ -16,6 +16,7 @@ dependencies = [
     "tqdm>=4.66.0",
     "tensorboard>=2.16.0",
     "requests>=2.31.0",
+    "kagglehub>=0.3.0",
 ]
 
 [dependency-groups]

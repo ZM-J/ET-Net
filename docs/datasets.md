@@ -55,6 +55,27 @@ uv run scripts/prepare_datasets.py --dataset DRIVE --archive path/to/DRIVE.zip
 uv run scripts/prepare_datasets.py --dataset DRIVE
 ```
 
+## 3. Montgomery County (MC) & LUNA (2D Lung CT)
+
+### MC (Chest X-Ray)
+
+```bash
+uv run scripts/prepare_datasets.py --dataset MC --download
+```
+
+### LUNA (2D Lung CT on Kaggle)
+
+LUNA (`kmader/finding-lungs-in-ct-data`) is hosted on Kaggle and requires a Kaggle API token (passed via `KAGGLE_API_TOKEN` or `--kaggle-token`, never committed to the repository):
+
+```powershell
+# Option A: Prepare LUNA directly with your Kaggle token
+$env:KAGGLE_API_TOKEN = "your_kaggle_token"
+uv run scripts/prepare_datasets.py --dataset LUNA --download
+
+# Option B: Generic Kaggle dataset downloader script
+uv run scripts/download_kaggle.py --dataset kmader/finding-lungs-in-ct-data --out data/raw/LUNA --paths 2d_images.zip 2d_masks.zip
+```
+
 ## What `prepare_datasets.py` Does
 
 1. **Format Standardization**: Converts `.tif`, `.jpg`, and `.gif` files into lossless `.png`.
