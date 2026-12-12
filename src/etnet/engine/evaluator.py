@@ -13,7 +13,11 @@ from tqdm import tqdm
 from etnet.config import ExperimentConfig
 from etnet.data import build_dataset
 from etnet.models import ETNet
-from etnet.utils.metrics import compute_segmentation_metrics, save_roc_curve
+from etnet.utils.metrics import (
+    compute_od_oc_metrics,
+    compute_segmentation_metrics,
+    save_roc_curve,
+)
 from etnet.utils.sliding_window import get_test_patches, recompone_overlap
 
 
@@ -27,6 +31,7 @@ def evaluate_model(
     batch_size: int = 16,
     threshold: float = 0.5,
     amp: bool = True,
+    num_classes: int = 2,
     save_dir: str | Path | None = None,
 ) -> dict[str, float]:
     """Evaluate model on full-resolution images using sliding-window overlap averaging."""
@@ -59,20 +64,28 @@ def evaluate_model(
             img_h=pad_h,
             img_w=pad_w,
         )
-        fg_prob = merged[0, 1, :orig_h, :orig_w]
         valid_mask = mask[0] == 1
-
-        all_preds.append(fg_prob[valid_mask].numpy())
+        if num_classes <= 2:
+            fg_prob = merged[0, 1, :orig_h, :orig_w]
+            all_preds.append(fg_prob[valid_mask].numpy())
+        else:
+            pred_cls = merged[0, :, :orig_h, :orig_w].argmax(dim=0)
+            all_preds.append(pred_cls[valid_mask].numpy())
         all_labels.append(label[0][valid_mask].numpy())
 
-    y_pred = np.nan_to_num(np.concatenate(all_preds, axis=0), nan=0.0, posinf=1.0, neginf=0.0)
     y_true = np.concatenate(all_labels, axis=0)
-    metrics = compute_segmentation_metrics(y_pred, y_true, threshold=threshold)
+    if num_classes <= 2:
+        y_pred = np.nan_to_num(np.concatenate(all_preds, axis=0), nan=0.0, posinf=1.0, neginf=0.0)
+        metrics = compute_segmentation_metrics(y_pred, y_true, threshold=threshold)
+    else:
+        y_pred_cls = np.concatenate(all_preds, axis=0)
+        metrics = compute_od_oc_metrics(y_pred_cls, y_true)
 
     if save_dir is not None:
         save_path = Path(save_dir)
         save_path.mkdir(parents=True, exist_ok=True)
-        save_roc_curve(y_pred, y_true, save_path / "roc_curve.png")
+        if num_classes <= 2:
+            save_roc_curve(y_pred, y_true, save_path / "roc_curve.png")
         with (save_path / "eval_metrics.json").open("w", encoding="utf-8") as f:
             json.dump(metrics, f, indent=2)
 
@@ -97,6 +110,7 @@ def run_evaluation(cfg: ExperimentConfig, checkpoint_path: str | Path, split: st
         mode="eval",
         crop_size=cfg.eval.crop_size,
         use_clahe=cfg.data.use_clahe,
+        num_classes=cfg.model.num_classes,
     )
 
     save_dir = Path(cfg.output_dir) / cfg.name / f"eval_{split}"
@@ -109,5 +123,6 @@ def run_evaluation(cfg: ExperimentConfig, checkpoint_path: str | Path, split: st
         batch_size=cfg.eval.batch_size,
         threshold=cfg.eval.threshold,
         amp=cfg.train.amp,
+        num_classes=cfg.model.num_classes,
         save_dir=save_dir,
     )

@@ -27,6 +27,7 @@ HF_REPOS = {
     "DRIVE": "Zomba/DRIVE-digital-retinal-images-for-vessel-extraction",
     "CHASEDB1": "Zomba/CHASE_DB1-retinal-dataset",
     "MC": "Famatsu123/montgomery-shenzhen-tuberculosis-cxr",
+    "DRISHTI_GS": "dennisheraldi/Drishti_GS",
 }
 
 MC_URL = "https://openi.nlm.nih.gov/imgs/collections/NLM-MontgomeryCXRSet.zip"
@@ -578,13 +579,94 @@ def prepare_luna(
     )
 
 
+def prepare_drishti_gs(
+    raw_dir: Path,
+    processed_root: Path,
+    download: bool = False,
+    train_ratio: float = 0.7,
+    target_size: int = 512,
+) -> None:
+    """Prepare Drishti-GS (3-class Optic Disc & Cup) from HF parquet mirror."""
+    import io
+
+    import pyarrow.parquet as pq
+
+    drishti_raw = raw_dir / "DRISHTI_GS"
+    if download:
+        download_hf_subpath(HF_REPOS["DRISHTI_GS"], "data", drishti_raw)
+
+    parquet_files = sorted((drishti_raw / "data").glob("*.parquet")) if (drishti_raw / "data").exists() else []
+    if not parquet_files:
+        print("\n[INFO] Drishti-GS parquet files not found. Run with --download.\n")
+        return
+
+    samples: list[tuple[Image.Image, Image.Image]] = []
+    for pf in parquet_files:
+        table = pq.read_table(pf)
+        for row in table.to_pylist():
+            img_bytes = row["pixel_values"]["bytes"]
+            lbl_bytes = row["label"]["bytes"]
+            img = Image.open(io.BytesIO(img_bytes)).convert("RGB")
+            lbl = Image.open(io.BytesIO(lbl_bytes)).convert("L")
+            samples.append((img, lbl))
+
+    out_root = processed_root / "DRISHTI_GS"
+    if out_root.exists():
+        shutil.rmtree(out_root)
+
+    split_idx = max(1, round(len(samples) * train_ratio))
+    counts = {"train": 0, "val": 0}
+    for idx, (img, lbl) in enumerate(samples):
+        lbl_arr = np.array(lbl, dtype=np.uint8)
+        # Crop square ROI centered on optic disc (with 1.8x margin) as described in paper
+        ys, xs = np.where(lbl_arr > 0)
+        if len(xs) > 0 and len(ys) > 0:
+            cx = int((xs.min() + xs.max()) // 2)
+            cy = int((ys.min() + ys.max()) // 2)
+            half = max(int(max(xs.max() - xs.min(), ys.max() - ys.min()) * 1.6), 256)
+            w, h = img.size
+            x0 = max(0, cx - half)
+            y0 = max(0, cy - half)
+            x1 = min(w, cx + half)
+            y1 = min(h, cy + half)
+            img = img.crop((x0, y0, x1, y1))
+            lbl = lbl.crop((x0, y0, x1, y1))
+
+        img = img.resize((target_size, target_size), Image.Resampling.BILINEAR)
+        lbl = lbl.resize((target_size, target_size), Image.Resampling.NEAREST)
+        lbl_cls = np.clip(np.array(lbl, dtype=np.uint8), 0, 2)
+        edge_bin = compute_edge_map(lbl_cls)
+
+        split = "train" if idx < split_idx else "val"
+        split_dir = out_root / split
+        for sub in ("images", "labels", "edges", "masks"):
+            (split_dir / sub).mkdir(parents=True, exist_ok=True)
+
+        sid = f"{idx:03d}"
+        img.save(split_dir / "images" / f"{sid}.png", format="PNG")
+        Image.fromarray(lbl_cls).save(split_dir / "labels" / f"{sid}.png", format="PNG")
+        Image.fromarray(edge_bin).save(split_dir / "edges" / f"{sid}.png", format="PNG")
+        Image.fromarray(np.full((target_size, target_size), 255, dtype=np.uint8)).save(
+            split_dir / "masks" / f"{sid}.png", format="PNG"
+        )
+        counts[split] += 1
+
+    if (out_root / "val").exists():
+        shutil.copytree(out_root / "val", out_root / "test")
+
+    print(
+        f"[OK] Drishti-GS prepared at {out_root}: "
+        f"train={counts['train']}, val={counts['val']}, test={counts['val']}"
+    )
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Download, clean, and prepare ET-Net datasets.")
     parser.add_argument(
         "--dataset",
         type=str,
         default="all",
-        choices=["DRIVE", "CHASEDB1", "MC", "LUNA", "all"],
+        choices=["DRIVE", "CHASEDB1", "MC", "LUNA", "DRISHTI_GS", "all"],
         help="Dataset to prepare.",
     )
     parser.add_argument("--raw-dir", type=Path, default=Path("data/raw"), help="Raw data cache directory.")
@@ -639,6 +721,12 @@ def main() -> None:
             archive=args.archive if args.dataset == "LUNA" else None,
             download=args.download,
             kaggle_token=args.kaggle_token,
+        )
+    if args.dataset in ("DRISHTI_GS", "all"):
+        prepare_drishti_gs(
+            raw_dir=args.raw_dir,
+            processed_root=args.processed_dir,
+            download=args.download,
         )
 
 

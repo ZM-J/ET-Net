@@ -19,7 +19,8 @@ ET-Net/
 │   ├── drive.yaml              # Experiment configuration for DRIVE
 │   ├── chasedb1.yaml           # Experiment configuration for CHASE-DB1
 │   ├── mc.yaml                 # Experiment configuration for Montgomery County (MC)
-│   └── luna.yaml               # Experiment configuration for LUNA 2D Lung CT
+│   ├── luna.yaml               # Experiment configuration for LUNA 2D Lung CT
+│   └── drishti_gs.yaml         # Experiment configuration for Drishti-GS (3-class OD/OC)
 ├── scripts/
 │   ├── prepare_datasets.py     # Dataset download, cleaning, splitting, and edge map generation
 │   ├── download_kaggle.py      # Generic Kaggle dataset downloader (uses KAGGLE_API_TOKEN)
@@ -120,7 +121,7 @@ Outputs are saved to `outputs/<experiment_name>/predictions_<split>/`, including
 
 ## 4. Results & Hardware Benchmark
 
-### Segmentation Results
+### Segmentation Results (Binary Tasks: Vessel & Lung)
 
 | Dataset | Paper Acc. (%) | Paper mIoU (%) | Reproduced AUC (%) | Reproduced Acc. (%) | Reproduced mIoU (%) | Reproduced Dice (%) |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -129,7 +130,14 @@ Outputs are saved to `outputs/<experiment_name>/predictions_<split>/`, including
 | MC (`test`, 30/22 mirror) | 98.65 | 94.20 | 99.69 | 98.86 | 96.83 | 97.50 |
 | LUNA (`test`, 214/53) | 98.68 | 96.23 | 97.92 | 98.11 | 94.90 | 95.97 |
 
-> All reproduced metrics were evaluated using full-image sliding-window inference (`512×512`, `stride=64`) on `best.pth` after 300 epochs of training on an NVIDIA GeForce RTX 3060 (12 GB). Note: the Hugging Face MC mirror provides 52 labeled images (split `30/22` proportionally to the paper's `80/58`); passing the full NLM `NLM-MontgomeryCXRSet.zip` uses `80/58`. LUNA requires downloading `finding-lungs-in-ct-data.zip` from Kaggle.
+### Optic Disc & Cup Segmentation (3-Class: Table 1)
+
+| Dataset | Paper Dice_OC (%) | Paper Dice_OD (%) | Paper mIoU (%) | Reproduced Dice_OC (%) | Reproduced Dice_OD (%) | Reproduced mIoU (%) |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: |
+| Drishti-GS (`test`, 21/9 HF mirror) | 93.14 | 97.52 | 87.92 | 79.30 | 93.45 | 78.54 |
+| REFUGE (400/400) | 89.12 | 95.29 | 86.70 | - | - | - |
+
+> All reproduced metrics were evaluated using full-image sliding-window inference (`512×512`, `stride=64`) on `best.pth` after 300 epochs of training on an NVIDIA GeForce RTX 3060 (12 GB). Note: the Hugging Face MC mirror provides 52 labeled images (split `30/22` proportionally to `80/58`), and the Hugging Face Drishti-GS mirror provides 30 labeled images (split `21/9`). REFUGE requires Grand Challenge registration (`https://refuge.grand-challenge.org/`).
 
 ### Measured Peak VRAM (NVIDIA GeForce RTX 3060 12 GB)
 

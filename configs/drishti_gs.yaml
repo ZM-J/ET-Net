@@ -1,0 +1,42 @@
+name: etnet_drishti_gs
+output_dir: outputs
+device: cuda
+
+model:
+  encoder_channels: [64, 128, 256, 512]
+  decoder_channels: [256, 128, 64]
+  egm_edge_classes: 2
+  egm_feature_base: 64
+  wam_feature_base: 64
+  num_classes: 3
+  pretrained_encoder: true
+  encoder_weights_path: null
+  output_stride_16: true
+  grad_checkpoint: false
+
+data:
+  dataset: DRISHTI_GS
+  data_root: data/processed
+  crop_size: 512
+  num_workers: 4
+  use_clahe: false
+
+train:
+  epochs: 300
+  batch_size: 4
+  grad_accum_steps: 4
+  lr: 0.005
+  weight_decay: 0.0005
+  scheduler_power: 0.9
+  combine_alpha: 0.3
+  amp: true
+  seed: 42
+  save_interval: 30
+  val_interval: 5
+  resume: null
+
+eval:
+  crop_size: 512
+  stride_size: 64
+  batch_size: 4
+  threshold: 0.5

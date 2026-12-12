@@ -48,6 +48,45 @@ def compute_segmentation_metrics(
     }
 
 
+def _binary_dice_and_iou(pred: np.ndarray, target: np.ndarray) -> tuple[float, float]:
+    tp = int(np.sum(pred & target))
+    fp = int(np.sum(pred & (~target)))
+    fn = int(np.sum((~pred) & target))
+    dice = float(2.0 * tp / (2.0 * tp + fp + fn)) if (2 * tp + fp + fn) > 0 else 0.0
+    iou = float(tp / (tp + fp + fn)) if (tp + fp + fn) > 0 else 0.0
+    return dice, iou
+
+
+def compute_od_oc_metrics(
+    pred_classes: np.ndarray,
+    labels: np.ndarray,
+) -> dict[str, float]:
+    """Compute Optic Disc (OD = class >= 1) and Optic Cup (OC = class == 2) metrics."""
+    pred_classes = pred_classes.astype(np.int64)
+    labels = labels.astype(np.int64)
+
+    dice_oc, _ = _binary_dice_and_iou(pred_classes == 2, labels == 2)
+    dice_od, _ = _binary_dice_and_iou(pred_classes >= 1, labels >= 1)
+
+    ious: list[float] = []
+    for cls_id in (0, 1, 2):
+        _, cls_iou = _binary_dice_and_iou(pred_classes == cls_id, labels == cls_id)
+        ious.append(cls_iou)
+
+    acc = float(np.mean(pred_classes == labels)) if labels.size > 0 else 0.0
+    miou = float(np.mean(ious))
+    return {
+        "auc": 0.0,
+        "accuracy": acc,
+        "sensitivity": 0.0,
+        "specificity": 0.0,
+        "dice_oc": dice_oc,
+        "dice_od": dice_od,
+        "dice": 0.5 * (dice_oc + dice_od),
+        "miou": miou,
+    }
+
+
 def save_roc_curve(
     pred_probs: np.ndarray,
     labels: np.ndarray,

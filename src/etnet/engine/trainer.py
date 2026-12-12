@@ -46,6 +46,7 @@ class Trainer:
             mode="train",
             crop_size=cfg.data.crop_size,
             use_clahe=cfg.data.use_clahe,
+            num_classes=cfg.model.num_classes,
         )
         self.val_dataset = build_dataset(
             dataset_name=cfg.data.dataset,
@@ -54,12 +55,14 @@ class Trainer:
             mode="eval",
             crop_size=cfg.eval.crop_size,
             use_clahe=cfg.data.use_clahe,
+            num_classes=cfg.model.num_classes,
         )
 
         self.train_loader = DataLoader(
             self.train_dataset,
             batch_size=cfg.train.batch_size,
             shuffle=True,
+            drop_last=(len(self.train_dataset) > cfg.train.batch_size),
             num_workers=cfg.data.num_workers,
             pin_memory=(self.device.type == "cuda"),
             persistent_workers=(cfg.data.num_workers > 0),
@@ -183,6 +186,7 @@ class Trainer:
                     batch_size=self.cfg.eval.batch_size,
                     threshold=self.cfg.eval.threshold,
                     amp=self.cfg.train.amp,
+                    num_classes=self.cfg.model.num_classes,
                 )
                 last_val_metrics = val_metrics
                 for k, v in val_metrics.items():
