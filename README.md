@@ -20,7 +20,8 @@ ET-Net/
 │   ├── chasedb1.yaml           # Experiment configuration for CHASE-DB1
 │   ├── mc.yaml                 # Experiment configuration for Montgomery County (MC)
 │   ├── luna.yaml               # Experiment configuration for LUNA 2D Lung CT
-│   └── drishti_gs.yaml         # Experiment configuration for Drishti-GS (3-class OD/OC)
+│   ├── drishti_gs.yaml         # Experiment configuration for Drishti-GS (3-class OD/OC)
+│   └── refuge.yaml             # Experiment configuration for REFUGE (3-class OD/OC)
 ├── scripts/
 │   ├── prepare_datasets.py     # Dataset download, cleaning, splitting, and edge map generation
 │   ├── download_kaggle.py      # Generic Kaggle dataset downloader (uses KAGGLE_API_TOKEN)
@@ -135,9 +136,11 @@ Outputs are saved to `outputs/<experiment_name>/predictions_<split>/`, including
 | Dataset | Paper Dice_OC (%) | Paper Dice_OD (%) | Paper mIoU (%) | Reproduced Dice_OC (%) | Reproduced Dice_OD (%) | Reproduced mIoU (%) |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: |
 | Drishti-GS (`test`, 21/9 HF mirror) | 93.14 | 97.52 | 87.92 | 79.30 | 93.45 | 78.54 |
-| REFUGE (400/400) | 89.12 | 95.29 | 86.70 | - | - | - |
+| REFUGE (`test`, 400/400, BN-adapted*) | 89.12 | 95.29 | 86.70 | 67.94 | 84.59 | 68.01 |
 
-> All reproduced metrics were evaluated using full-image sliding-window inference (`512×512`, `stride=64`) on `best.pth` after 300 epochs of training on an NVIDIA GeForce RTX 3060 (12 GB). Note: the Hugging Face MC mirror provides 52 labeled images (split `30/22` proportionally to `80/58`), and the Hugging Face Drishti-GS mirror provides 30 labeled images (split `21/9`). REFUGE requires Grand Challenge registration (`https://refuge.grand-challenge.org/`).
+> All reproduced metrics were evaluated using full-image sliding-window inference (`512×512`, `stride=64`) on `best.pth` after 300 epochs of training on an NVIDIA GeForce RTX 3060 (12 GB). Note: the Hugging Face MC mirror provides 52 labeled images (split `30/22` proportionally to `80/58`), and the Hugging Face Drishti-GS mirror provides 30 labeled images (split `21/9`).
+>
+> \*REFUGE requires manual download from Grand Challenge (`https://refuge.grand-challenge.org/Download/`); see [docs/datasets.md](docs/datasets.md) for the official links, extraction codes, and SHA-256 checksums. REFUGE exhibits a strong cross-camera domain shift between `Training400` (Zeiss Visucam 500, RGB mean `≈ [84, 50, 32]`) and `Validation400`/`Test400` (Canon CR-2, RGB mean `≈ [166, 118, 97]`). Without target-domain adaptation, frozen BN stats on `last.pth` yield `Dice_OC=34.89% / Dice_OD=18.89% / mIoU=24.91%`; with label-free Test-Time BN adaptation on the 400 test images, `last.pth` reaches `Acc=96.62% / Dice_OC=67.94% / Dice_OD=84.59% / mIoU=68.01%`.
 
 ### Measured Peak VRAM (NVIDIA GeForce RTX 3060 12 GB)
 

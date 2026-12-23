@@ -76,6 +76,35 @@ uv run scripts/prepare_datasets.py --dataset LUNA --download
 uv run scripts/download_kaggle.py --dataset kmader/finding-lungs-in-ct-data --out data/raw/LUNA --paths 2d_images.zip 2d_masks.zip
 ```
 
+## 4. REFUGE (3-Class Optic Disc & Cup)
+
+REFUGE is hosted on Grand Challenge and Baidu Pan and requires manual download (no automatic download is provided):
+- Official portal: [https://ichallenges.grand-challenge.org/Home/](https://ichallenges.grand-challenge.org/Home/)
+- Download page: [https://refuge.grand-challenge.org/Download/](https://refuge.grand-challenge.org/Download/)
+
+| Split | Content | Archive | Baidu Pan Link | PWD | SHA-256 |
+| --- | --- | --- | --- | :---: | --- |
+| Train | Images & Glaucoma labels | `REFUGE-Training400.zip` | [pan.baidu.com/s/1NXs730GvJQzhuHe_RupRfw](https://pan.baidu.com/s/1NXs730GvJQzhuHe_RupRfw) | `lvdd` | `C6D4F8CD66B0B558F8F63245803CBA53E774AB6C5DE9DFB7BD113A6E30FB183A` |
+| Train | Disc/cup/fovea annotations | `Annotation-Training400.zip` | [pan.baidu.com/s/17I_TjUskYoi2jhXpXXGvUg](https://pan.baidu.com/s/17I_TjUskYoi2jhXpXXGvUg) | `ptc3` | `05ED8DAC660236C78E723FB47B0E6B604DC869553EFFEADADBC9330AE9155CF2` |
+| Val | Images | `REFUGE-Validation400.zip` | [pan.baidu.com/s/1GGoFKRvdR5r9WkE0pw1Plw](https://pan.baidu.com/s/1GGoFKRvdR5r9WkE0pw1Plw) | `spnu` | `B4C51D51990FA2247A393D201518180F2FF89F21CE197BEF8889EF72574593DA` |
+| Val | Disc/cup/fovea & Glaucoma GT | `REFUGE-Validation400-GT.zip` | [pan.baidu.com/s/196Twsts7s25Fdbmh0wEV0Q](https://pan.baidu.com/s/196Twsts7s25Fdbmh0wEV0Q) | `tzmg` | `01BEBA7661CA21FF04BA1B7AAADEC0930D766773DEBF7AD4268E66954108920E` |
+| Test | Images | `REFUGE-Test400.zip` | [pan.baidu.com/s/1I626Bdy4Iy5_dlrFkWjutA](https://pan.baidu.com/s/1I626Bdy4Iy5_dlrFkWjutA) | `k49i` | `FF8A2F14EC94812186310CBF490A69C6DEED9D9377C1F9DD5BA05EE0FF1A99CB` |
+| Test | Disc/cup/fovea & Glaucoma GT | `REFUGE-Test-GT.zip` | [pan.baidu.com/s/1qU6HfiAayC88rnMrR3YXZQ](https://pan.baidu.com/s/1qU6HfiAayC88rnMrR3YXZQ) | `frol` | `A67BF8B17DC9D3225C52791531C900AA38E9D84300FB7FED468E3FCD20939B23` |
+
+### Cleaning Command
+
+After downloading all 6 zip files to `<REFUGE_DIR>` (or `data/raw/REFUGE/`):
+
+```bash
+python scripts/prepare_datasets.py --dataset REFUGE --refuge-dir <REFUGE_DIR> --verify-sha256
+```
+
+`prepare_datasets.py` automatically:
+1. Skips macOS metadata entries (`__MACOSX/`, `._*`, `.DS_Store`).
+2. Converts raw BMP masks (`255`: background, `128`: optic disc ring, `0`: optic cup) into 3-class IDs (`0`: background, `1`: optic disc ring, `2`: optic cup).
+3. Crops a square ROI centered on the optic disc (`1.6x` margin, minimum half-size `256`) and resizes to `512x512`.
+4. Generates 1-pixel binary edge maps for both OD and OC boundaries.
+
 ## What `prepare_datasets.py` Does
 
 1. **Format Standardization**: Converts `.tif`, `.jpg`, and `.gif` files into lossless `.png`.

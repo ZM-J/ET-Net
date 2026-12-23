@@ -33,6 +33,45 @@ HF_REPOS = {
 MC_URL = "https://openi.nlm.nih.gov/imgs/collections/NLM-MontgomeryCXRSet.zip"
 KAGGLE_LUNA_SLUG = "kmader/finding-lungs-in-ct-data"
 
+REFUGE_ARCHIVES: dict[str, dict[str, str]] = {
+    "train_images": {
+        "filename": "REFUGE-Training400.zip",
+        "url": "https://pan.baidu.com/s/1NXs730GvJQzhuHe_RupRfw",
+        "pwd": "lvdd",
+        "sha256": "C6D4F8CD66B0B558F8F63245803CBA53E774AB6C5DE9DFB7BD113A6E30FB183A",
+    },
+    "train_masks": {
+        "filename": "Annotation-Training400.zip",
+        "url": "https://pan.baidu.com/s/17I_TjUskYoi2jhXpXXGvUg",
+        "pwd": "ptc3",
+        "sha256": "05ED8DAC660236C78E723FB47B0E6B604DC869553EFFEADADBC9330AE9155CF2",
+    },
+    "val_images": {
+        "filename": "REFUGE-Validation400.zip",
+        "url": "https://pan.baidu.com/s/1GGoFKRvdR5r9WkE0pw1Plw",
+        "pwd": "spnu",
+        "sha256": "B4C51D51990FA2247A393D201518180F2FF89F21CE197BEF8889EF72574593DA",
+    },
+    "val_masks": {
+        "filename": "REFUGE-Validation400-GT.zip",
+        "url": "https://pan.baidu.com/s/196Twsts7s25Fdbmh0wEV0Q",
+        "pwd": "tzmg",
+        "sha256": "01BEBA7661CA21FF04BA1B7AAADEC0930D766773DEBF7AD4268E66954108920E",
+    },
+    "test_images": {
+        "filename": "REFUGE-Test400.zip",
+        "url": "https://pan.baidu.com/s/1I626Bdy4Iy5_dlrFkWjutA",
+        "pwd": "k49i",
+        "sha256": "FF8A2F14EC94812186310CBF490A69C6DEED9D9377C1F9DD5BA05EE0FF1A99CB",
+    },
+    "test_masks": {
+        "filename": "REFUGE-Test-GT.zip",
+        "url": "https://pan.baidu.com/s/1qU6HfiAayC88rnMrR3YXZQ",
+        "pwd": "frol",
+        "sha256": "A67BF8B17DC9D3225C52791531C900AA38E9D84300FB7FED468E3FCD20939B23",
+    },
+}
+
 
 def download_kaggle_dataset(slug: str, dest_dir: Path, token: str, paths: list[str] | None = None) -> bool:
     """Download a Kaggle dataset (or specific files) using kagglehub and KAGGLE_API_TOKEN."""
@@ -660,13 +699,175 @@ def prepare_drishti_gs(
     )
 
 
+def _is_valid_zip_member(name: str, suffixes: set[str]) -> bool:
+    """Return True if zip member is a real data file (skipping __MACOSX and AppleDouble)."""
+    lower = name.lower()
+    if name.endswith("/") or "__MACOSX" in name:
+        return False
+    basename = Path(name).name
+    if basename.startswith("._") or basename == ".DS_Store":
+        return False
+    return Path(lower).suffix in suffixes
+
+
+def _convert_refuge_mask_to_classes(mask_img: Image.Image) -> np.ndarray:
+    """Convert REFUGE BMP mask ({255: bg, 128: disc ring, 0: cup}) to {0: bg, 1: disc, 2: cup}."""
+    raw = np.array(mask_img.convert("L"), dtype=np.uint8)
+    lbl_cls = np.zeros_like(raw, dtype=np.uint8)
+    lbl_cls[(raw >= 64) & (raw <= 191)] = 1
+    lbl_cls[raw < 64] = 2
+    return lbl_cls
+
+
+def _crop_od_roi(
+    img: Image.Image,
+    lbl_cls: np.ndarray,
+    margin_scale: float = 1.6,
+    min_half_size: int = 256,
+) -> tuple[Image.Image, np.ndarray]:
+    """Crop a square ROI centered on the optic disc (class > 0)."""
+    ys, xs = np.where(lbl_cls > 0)
+    if len(xs) == 0 or len(ys) == 0:
+        return img, lbl_cls
+    cx = int((xs.min() + xs.max()) // 2)
+    cy = int((ys.min() + ys.max()) // 2)
+    half = max(int(max(xs.max() - xs.min(), ys.max() - ys.min()) * margin_scale), min_half_size)
+    w, h = img.size
+    x0 = max(0, cx - half)
+    y0 = max(0, cy - half)
+    x1 = min(w, cx + half)
+    y1 = min(h, cy + half)
+    return img.crop((x0, y0, x1, y1)), lbl_cls[y0:y1, x0:x1]
+
+
+def _print_refuge_download_info() -> None:
+    print(
+        "\n[INFO] REFUGE requires manual download from Grand Challenge / Baidu Pan:\n"
+        "  Official portal: https://ichallenges.grand-challenge.org/Home/\n"
+        "  Download page:   https://refuge.grand-challenge.org/Download/\n"
+    )
+    for key, info in REFUGE_ARCHIVES.items():
+        print(
+            f"  - {key:<12s}: {info['filename']}\n"
+            f"      URL:    {info['url']}  (PWD: {info['pwd']})\n"
+            f"      SHA256: {info['sha256']}"
+        )
+    print(
+        "\nPlace the downloaded .zip files under data/raw/REFUGE/ (or pass --refuge-dir <DIR>)\n"
+        "and re-run: prepare_datasets.py --dataset REFUGE --refuge-dir <DIR>\n"
+    )
+
+
+def prepare_refuge(
+    raw_dir: Path,
+    processed_root: Path,
+    refuge_dir: Path | None = None,
+    target_size: int = 512,
+    verify_sha256: bool = False,
+) -> None:
+    """Prepare REFUGE (3-class Optic Disc & Cup) from manually downloaded zip archives."""
+    import hashlib
+    import io
+
+    src_dir = refuge_dir if refuge_dir is not None else (raw_dir / "REFUGE")
+    archive_paths = {key: src_dir / info["filename"] for key, info in REFUGE_ARCHIVES.items()}
+    missing = [key for key, p in archive_paths.items() if not p.exists()]
+    if missing:
+        print(f"[INFO] Missing REFUGE archives in {src_dir}: {', '.join(missing)}")
+        _print_refuge_download_info()
+        return
+
+    if verify_sha256:
+        print(f"[INFO] Verifying SHA-256 checksums in {src_dir}...")
+        for key, path in archive_paths.items():
+            h = hashlib.sha256()
+            with path.open("rb") as f:
+                for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                    h.update(chunk)
+            actual = h.hexdigest().upper()
+            expected = REFUGE_ARCHIVES[key]["sha256"].upper()
+            if actual != expected:
+                raise ValueError(
+                    f"SHA-256 mismatch for {path.name}: got {actual}, expected {expected}"
+                )
+            print(f"  [OK] {path.name}")
+
+    out_root = processed_root / "REFUGE"
+    if out_root.exists():
+        shutil.rmtree(out_root)
+
+    split_specs = [
+        ("train", "train_images", "train_masks"),
+        ("val", "val_images", "val_masks"),
+        ("test", "test_images", "test_masks"),
+    ]
+    counts: dict[str, int] = {}
+    for split, img_key, mask_key in split_specs:
+        split_dir = out_root / split
+        for sub in ("images", "labels", "edges", "masks"):
+            (split_dir / sub).mkdir(parents=True, exist_ok=True)
+
+        with zipfile.ZipFile(archive_paths[img_key], "r") as zf_img, zipfile.ZipFile(
+            archive_paths[mask_key], "r"
+        ) as zf_mask:
+            img_members = {
+                Path(n).stem: n
+                for n in zf_img.namelist()
+                if _is_valid_zip_member(n, {".jpg", ".jpeg", ".png"})
+            }
+            mask_members = {
+                Path(n).stem: n
+                for n in zf_mask.namelist()
+                if _is_valid_zip_member(n, {".bmp", ".png"})
+            }
+            common_ids = sorted(set(img_members) & set(mask_members))
+            if not common_ids:
+                raise ValueError(f"No matching image/mask pairs found for REFUGE {split}")
+            if len(common_ids) != len(img_members) or len(common_ids) != len(mask_members):
+                raise ValueError(
+                    f"Unpaired files in REFUGE {split}: "
+                    f"images={len(img_members)}, masks={len(mask_members)}, matched={len(common_ids)}"
+                )
+
+            for sid in tqdm(common_ids, desc=f"Preparing REFUGE/{split}"):
+                img = Image.open(io.BytesIO(zf_img.read(img_members[sid]))).convert("RGB")
+                raw_mask = Image.open(io.BytesIO(zf_mask.read(mask_members[sid]))).convert("L")
+                if raw_mask.size != img.size:
+                    raise ValueError(
+                        f"Size mismatch for REFUGE {split}/{sid}: img={img.size}, mask={raw_mask.size}"
+                    )
+
+                lbl_cls = _convert_refuge_mask_to_classes(raw_mask)
+                img_crop, lbl_crop = _crop_od_roi(img, lbl_cls, margin_scale=1.6, min_half_size=256)
+
+                img_resized = img_crop.resize((target_size, target_size), Image.Resampling.BILINEAR)
+                lbl_resized = Image.fromarray(lbl_crop).resize(
+                    (target_size, target_size), Image.Resampling.NEAREST
+                )
+                lbl_arr = np.clip(np.array(lbl_resized, dtype=np.uint8), 0, 2)
+                edge_bin = compute_edge_map(lbl_arr)
+
+                img_resized.save(split_dir / "images" / f"{sid}.png", format="PNG")
+                Image.fromarray(lbl_arr).save(split_dir / "labels" / f"{sid}.png", format="PNG")
+                Image.fromarray(edge_bin).save(split_dir / "edges" / f"{sid}.png", format="PNG")
+                Image.fromarray(np.full((target_size, target_size), 255, dtype=np.uint8)).save(
+                    split_dir / "masks" / f"{sid}.png", format="PNG"
+                )
+            counts[split] = len(common_ids)
+
+    print(
+        f"[OK] REFUGE prepared at {out_root}: "
+        f"train={counts['train']}, val={counts['val']}, test={counts['test']}"
+    )
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Download, clean, and prepare ET-Net datasets.")
     parser.add_argument(
         "--dataset",
         type=str,
         default="all",
-        choices=["DRIVE", "CHASEDB1", "MC", "LUNA", "DRISHTI_GS", "all"],
+        choices=["DRIVE", "CHASEDB1", "MC", "LUNA", "DRISHTI_GS", "REFUGE", "all"],
         help="Dataset to prepare.",
     )
     parser.add_argument("--raw-dir", type=Path, default=Path("data/raw"), help="Raw data cache directory.")
@@ -677,6 +878,17 @@ def parse_args() -> argparse.Namespace:
         help="Output cleaned dataset directory.",
     )
     parser.add_argument("--archive", type=Path, default=None, help="Optional local .zip/.tar archive.")
+    parser.add_argument(
+        "--refuge-dir",
+        type=Path,
+        default=None,
+        help="Directory containing the 6 manually downloaded REFUGE .zip archives.",
+    )
+    parser.add_argument(
+        "--verify-sha256",
+        action="store_true",
+        help="Verify SHA-256 checksums of manually downloaded REFUGE zip archives before processing.",
+    )
     parser.add_argument("--url", type=str, default=None, help="Optional custom download URL.")
     parser.add_argument("--download", action="store_true", help="Attempt to download dataset automatically.")
     parser.add_argument(
@@ -727,6 +939,13 @@ def main() -> None:
             raw_dir=args.raw_dir,
             processed_root=args.processed_dir,
             download=args.download,
+        )
+    if args.dataset in ("REFUGE", "all"):
+        prepare_refuge(
+            raw_dir=args.raw_dir,
+            processed_root=args.processed_dir,
+            refuge_dir=args.refuge_dir,
+            verify_sha256=args.verify_sha256,
         )
 
 
